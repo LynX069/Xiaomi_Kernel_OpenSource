@@ -32,10 +32,12 @@ jobs:
           sudo apt-get install -y \
             bc bison build-essential ccache cpio device-tree-compiler \
             flex git libelf-dev libncurses-dev libssl-dev lz4 \
-            python3 rsync zip zlib1g-dev clang lld llvm \
-            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
-          clang --version
-          ld.lld --version
+            python3 rsync zip zlib1g-dev \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
+          aarch64-linux-gnu-gcc --version
+          aarch64-linux-gnu-gcc -Werror -fstack-protector-strong -x c -c /dev/null -o /tmp/ssp-probe.o
+          echo "AArch64 GCC stack-protector-strong probe passed."
 
       - name: Verify Xiaomi stock kernel baseline
         run: |
@@ -88,9 +90,13 @@ jobs:
       - name: Configure SukiSU for the stock sweet defconfig
         run: |
           set -euo pipefail
-          make O=out ARCH=arm64 sweet_user_defconfig
+          export ARCH=arm64
+          export CC=aarch64-linux-gnu-gcc
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          make O=out sweet_user_defconfig
           scripts/kconfig/merge_config.sh -m -O out out/.config ci/sweet-ksu.config
-          make O=out ARCH=arm64 olddefconfig
+          make O=out olddefconfig
           grep -qx 'CONFIG_KPROBES=y' out/.config
           grep -qx 'CONFIG_KSU=y' out/.config
           grep -qx 'CONFIG_KALLSYMS=y' out/.config
@@ -106,7 +112,11 @@ jobs:
       - name: Install kernel UAPI headers for SukiSU preinit
         run: |
           set -euo pipefail
-          make O=out ARCH=arm64 headers_install INSTALL_HDR_PATH="$PWD/out/usr"
+          export ARCH=arm64
+          export CC=aarch64-linux-gnu-gcc
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          make O=out headers_install INSTALL_HDR_PATH="$PWD/out/usr"
           test -f out/usr/include/linux/unistd.h
 
       - name: Build Image.gz-dtb and device tree blobs
@@ -115,17 +125,11 @@ jobs:
           MAKE_ARGS=(
             O=out
             ARCH=arm64
-            CC=clang
-            CLANG_TRIPLE=aarch64-linux-gnu-
+            CC=aarch64-linux-gnu-gcc
             CROSS_COMPILE=aarch64-linux-gnu-
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
-            LD=ld.lld
-            AR=llvm-ar
-            NM=llvm-nm
-            OBJCOPY=llvm-objcopy
-            OBJDUMP=llvm-objdump
-            STRIP=llvm-strip
           )
+          aarch64-linux-gnu-gcc -Werror -fstack-protector-strong -x c -c /dev/null -o /tmp/ssp-probe.o
           make -j"$(nproc)" "${MAKE_ARGS[@]}" Image.gz-dtb dtbs 2>&1 | tee build.log
           test -s out/arch/arm64/boot/Image.gz-dtb
           test -s out/.config
