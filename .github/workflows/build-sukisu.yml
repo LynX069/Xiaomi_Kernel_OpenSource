@@ -1,0 +1,159 @@
+name: Build SukiSU Nova (sweet 4.14.180)
+
+on:
+  push:
+    branches:
+      - sweet-4.14.180-sukisu
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sweet-4.14.180-sukisu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build stock sweet 4.14.180 with SukiSU Nova
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          ref: sweet-4.14.180-sukisu
+          fetch-depth: 1
+
+      - name: Install build dependencies and toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache cpio device-tree-compiler \
+            flex git libelf-dev libncurses-dev libssl-dev lz4 \
+            python3 rsync zip zlib1g-dev clang lld llvm \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+          clang --version
+          ld.lld --version
+
+      - name: Verify Xiaomi stock kernel baseline
+        run: |
+          set -euo pipefail
+          grep -Eq '^VERSION[[:space:]]*=[[:space:]]*4$' Makefile
+          grep -Eq '^PATCHLEVEL[[:space:]]*=[[:space:]]*14$' Makefile
+          grep -Eq '^SUBLEVEL[[:space:]]*=[[:space:]]*180$' Makefile
+          test -f arch/arm64/configs/sweet_user_defconfig
+          echo "Linux kernel baseline: 4.14.180"
+          git rev-parse HEAD | tee kernel-source-commit.txt
+
+      - name: Fetch pinned SukiSU Nova source
+        run: |
+          set -euo pipefail
+          git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git "$GITHUB_WORKSPACE/SukiSU-Nova"
+          git -C "$GITHUB_WORKSPACE/SukiSU-Nova" checkout --detach v3.0.0
+          test "$(git -C "$GITHUB_WORKSPACE/SukiSU-Nova" rev-parse HEAD)" = "c60f21b9e00e35e898f8d21e0612465b76b9beec"
+          mkdir -p drivers/kernelsu
+          cp -a "$GITHUB_WORKSPACE/SukiSU-Nova/kernel/." drivers/kernelsu/
+          ln -s "$GITHUB_WORKSPACE/SukiSU-Nova/.git" drivers/kernelsu/.git
+          test -f drivers/kernelsu/Kconfig
+          test -f drivers/kernelsu/Kbuild
+          echo "SukiSU Nova v3.0.0 pinned source verified."
+
+      - name: Wire SukiSU into kernel Kconfig and Makefile
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          kconfig = Path("drivers/Kconfig")
+          text = kconfig.read_text()
+          entry = 'source "drivers/kernelsu/Kconfig"'
+          if entry not in text:
+              pos = text.rfind("\nendmenu")
+              if pos < 0:
+                  raise SystemExit("Could not find final endmenu in drivers/Kconfig")
+              text = text[:pos] + "\n\n" + entry + text[pos:]
+              kconfig.write_text(text)
+
+          makefile = Path("drivers/Makefile")
+          text = makefile.read_text()
+          entry = "obj-$(CONFIG_KSU) += kernelsu/"
+          if entry not in text:
+              makefile.write_text(text.rstrip() + "\n\n" + entry + "\n")
+          PY
+          grep -Fq 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          grep -Fq 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile
+
+      - name: Configure SukiSU for the stock sweet defconfig
+        run: |
+          set -euo pipefail
+          make O=out ARCH=arm64 sweet_user_defconfig
+          scripts/kconfig/merge_config.sh -m -O out out/.config ci/sweet-ksu.config
+          make O=out ARCH=arm64 olddefconfig
+          grep -qx 'CONFIG_KPROBES=y' out/.config
+          grep -qx 'CONFIG_KSU=y' out/.config
+          grep -qx 'CONFIG_KALLSYMS=y' out/.config
+          grep -qx 'CONFIG_KALLSYMS_ALL=y' out/.config
+          grep -qx 'CONFIG_EXT4_FS=y' out/.config
+          grep -qx 'CONFIG_OVERLAY_FS=y' out/.config
+          if grep -qx 'CONFIG_KPM=y' out/.config; then
+            echo "KPM must remain disabled for the initial 4.14.180 compatibility build."
+            exit 1
+          fi
+          grep -E '^(CONFIG_KPROBES|CONFIG_KRETPROBES|CONFIG_KSU|CONFIG_KSU_MANUAL_SU|CONFIG_KALLSYMS|CONFIG_KALLSYMS_ALL|CONFIG_KPM|CONFIG_EXT4_FS|CONFIG_OVERLAY_FS)=' out/.config || true
+
+      - name: Install kernel UAPI headers for SukiSU preinit
+        run: |
+          set -euo pipefail
+          make O=out ARCH=arm64 headers_install INSTALL_HDR_PATH="$PWD/out/usr"
+          test -f out/usr/include/linux/unistd.h
+
+      - name: Build Image.gz-dtb and device tree blobs
+        run: |
+          set -euo pipefail
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            CC=clang
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+          )
+          make -j"$(nproc)" "${MAKE_ARGS[@]}" Image.gz-dtb dtbs 2>&1 | tee build.log
+          test -s out/arch/arm64/boot/Image.gz-dtb
+          test -s out/.config
+          gzip -t out/arch/arm64/boot/Image.gz
+
+      - name: Record build provenance
+        if: always()
+        run: |
+          {
+            echo "Kernel: Xiaomi sweet-r-oss / Linux 4.14.180"
+            echo "Kernel source commit: $(cat kernel-source-commit.txt 2>/dev/null || echo unavailable)"
+            echo "SukiSU Nova tag: v3.0.0"
+            echo "SukiSU Nova commit: $(git -C "$GITHUB_WORKSPACE/SukiSU-Nova" rev-parse HEAD 2>/dev/null || echo unavailable)"
+            echo "Build branch: $GITHUB_REF_NAME"
+            echo "GitHub Actions run: $GITHUB_RUN_ID"
+          } | tee build-metadata.txt
+
+      - name: Upload kernel image, config, and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sweet-4.14.180-sukisu-${{ github.run_number }}
+          path: |
+            out/arch/arm64/boot/Image.gz-dtb
+            out/arch/arm64/boot/Image.gz
+            out/.config
+            out/System.map
+            build.log
+            build-metadata.txt
+          if-no-files-found: ignore
+          retention-days: 14
