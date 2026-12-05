@@ -61,11 +61,42 @@ jobs:
           # uapi/ directory (not kernel/uapi/). Keep the expected relative path.
           mkdir -p drivers/kernelsu/uapi
           cp -a "$GITHUB_WORKSPACE/SukiSU-Nova/uapi/." drivers/kernelsu/uapi/
+          # Linux 4.14 ARM64 syscall table entries use pt_regs-based handlers.
+          # v3.0.0 declares syscall_fn_t only for x86_64 and RISC-V.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          syscall_header = Path("drivers/kernelsu/hook/syscall_hook.h")
+          text = syscall_header.read_text()
+          arm64_branch = "#elif defined(__aarch64__)\\ntypedef long (*syscall_fn_t)(const struct pt_regs *);\\n"
+          if "defined(__aarch64__)" not in text:
+              anchor = "#elif defined(__riscv)\\n"
+              if anchor not in text:
+                  raise SystemExit("Could not locate SukiSU syscall_fn_t architecture block")
+              text = text.replace(anchor, arm64_branch + anchor, 1)
+              syscall_header.write_text(text)
+          if "defined(__aarch64__)" not in syscall_header.read_text():
+              raise SystemExit("ARM64 syscall_fn_t compatibility patch failed")
+
+          init_c = Path("drivers/kernelsu/core/init.c")
+          text = init_c.read_text()
+          compat = "\\n#ifndef MODULE_IMPORT_NS\\n#define MODULE_IMPORT_NS(ns)\\n#endif\\n"
+          if "#ifndef MODULE_IMPORT_NS" not in text:
+              anchor = "#include <linux/module.h>\\n"
+              if anchor not in text:
+                  raise SystemExit("Could not locate linux/module.h include in SukiSU init.c")
+              text = text.replace(anchor, anchor + compat, 1)
+              init_c.write_text(text)
+          if "#ifndef MODULE_IMPORT_NS" not in init_c.read_text():
+              raise SystemExit("MODULE_IMPORT_NS compatibility patch failed")
+          PY
           ln -s "$GITHUB_WORKSPACE/SukiSU-Nova/.git" drivers/kernelsu/.git
           test -f drivers/kernelsu/Kconfig
           test -f drivers/kernelsu/Kbuild
           test -f drivers/kernelsu/uapi/app_profile.h
-          echo "SukiSU Nova v3.0.0 kernel and UAPI sources verified."
+          grep -Fq 'typedef long (*syscall_fn_t)(const struct pt_regs *);' drivers/kernelsu/hook/syscall_hook.h
+          grep -Fq '#define MODULE_IMPORT_NS(ns)' drivers/kernelsu/core/init.c
+          echo "SukiSU Nova v3.0.0 sources and Linux 4.14 compatibility checks passed."
 
       - name: Wire SukiSU into kernel Kconfig and Makefile
         run: |
