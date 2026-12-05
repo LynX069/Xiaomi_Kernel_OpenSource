@@ -20,6 +20,9 @@ KPM is deliberately **disabled** in the first compatibility build. SukiSU Nova's
 
 ## Build and artifact
 
+The CI uses the Ubuntu AArch64 GCC cross-compiler and verifies `-fstack-protector-strong` before compiling. This preserves the stock `CONFIG_CC_STACKPROTECTOR_STRONG=y` setting instead of disabling stack protection to bypass a compiler check.
+
+
 Open **Actions → Build SukiSU Nova (sweet 4.14.180)** and run the workflow, or push changes to this branch.
 
 The artifact contains the built `Image.gz-dtb`, the resolved kernel config, and build metadata/logs. It is **not a flashable boot.img**; no ramdisk is repacked and no device is modified by CI. Treat the image as an untested build until it has been independently reviewed and validated on the matching device.
