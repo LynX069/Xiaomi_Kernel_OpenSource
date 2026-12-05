@@ -68,9 +68,9 @@ jobs:
 
           syscall_header = Path("drivers/kernelsu/hook/syscall_hook.h")
           text = syscall_header.read_text()
-          arm64_branch = "#elif defined(__aarch64__)\\ntypedef long (*syscall_fn_t)(const struct pt_regs *);\\n"
+          arm64_branch = "#elif defined(__aarch64__)\ntypedef long (*syscall_fn_t)(const struct pt_regs *);\n"
           if "defined(__aarch64__)" not in text:
-              anchor = "#elif defined(__riscv)\\n"
+              anchor = "#elif defined(__riscv)\n"
               if anchor not in text:
                   raise SystemExit("Could not locate SukiSU syscall_fn_t architecture block")
               text = text.replace(anchor, arm64_branch + anchor, 1)
@@ -80,9 +80,9 @@ jobs:
 
           init_c = Path("drivers/kernelsu/core/init.c")
           text = init_c.read_text()
-          compat = "\\n#ifndef MODULE_IMPORT_NS\\n#define MODULE_IMPORT_NS(ns)\\n#endif\\n"
+          compat = "\n#ifndef MODULE_IMPORT_NS\n#define MODULE_IMPORT_NS(ns)\n#endif\n"
           if "#ifndef MODULE_IMPORT_NS" not in text:
-              anchor = "#include <linux/module.h>\\n"
+              anchor = "#include <linux/module.h>\n"
               if anchor not in text:
                   raise SystemExit("Could not locate linux/module.h include in SukiSU init.c")
               text = text.replace(anchor, anchor + compat, 1)
