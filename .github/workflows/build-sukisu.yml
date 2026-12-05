@@ -242,7 +242,7 @@ jobs:
           set -euo pipefail
           MAKE_ARGS=(O=out ARCH=arm64 CC=aarch64-linux-gnu-gcc CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-)
           aarch64-linux-gnu-gcc -Werror -fstack-protector-strong -x c -c /dev/null -o /tmp/ssp-probe.o
-          make -j"$(nproc)" "\${MAKE_ARGS[@]}" Image.gz-dtb dtbs 2>&1 | tee build.log
+          make -j"$(nproc)" O=out ARCH=arm64 CC=aarch64-linux-gnu-gcc CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- Image.gz-dtb dtbs 2>&1 | tee build.log
           test -s out/arch/arm64/boot/Image.gz-dtb
           test -s out/arch/arm64/boot/Image.gz
           gzip -t out/arch/arm64/boot/Image.gz
