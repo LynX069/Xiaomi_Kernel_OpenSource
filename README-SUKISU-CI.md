@@ -1,28 +1,29 @@
-# Redmi Note 10 Pro (sweet) — stock 4.14.180 + SukiSU Nova
+# Redmi Note 10 Pro (sweet) — Xiaomi stock 4.14.180 + SukiSU Nova
 
-This branch is based on Xiaomi's original `sweet-r-oss` source branch. The kernel Makefile is pinned to Linux **4.14.180**.
+This branch is based on Xiaomi's original `sweet-r-oss` source. The kernel Makefile is verified as Linux **4.14.180** in CI.
 
 ## SukiSU integration
 
-- SukiSU Nova driver: `SukiSU-Nova/SukiSU-Nova`
-- Pinned release: `v3.0.0`
-- Pinned source commit: `c60f21b9e00e35e898f8d21e0612465b76b9beec`
-- Integrated into `drivers/kernelsu`, with Kconfig and Makefile wiring.
-- Built-in mode: `CONFIG_KSU=y`
-- Required hook support: `CONFIG_KPROBES=y`
-- Existing stock `CONFIG_KALLSYMS_ALL=y` is retained and asserted during CI.
+- Repository: `SukiSU-Nova/SukiSU-Nova`
+- Integration line: `builtin`
+- Pinned source commit: `4bec532dd447e2852aa8932afa768255350c103a`
+- SukiSU is built into the kernel using its legacy source-hook design, rather than its newer ARM64 syscall-table hook path.
+- CI stages SukiSU under `drivers/kernelsu`, wires Kconfig/Makefile, and applies version-matched hooks to Xiaomi's `fs/exec.c`, `fs/open.c`, `fs/stat.c`, and `fs/read_write.c`.
+- The source hooks are checked against exact 4.14.180 anchors; CI stops before compilation if an expected anchor is missing.
+- The 4.14 tree does not contain `linux/static_call.h`; the builtin SukiSU common header includes it unconditionally, although that API is not used by this integration line. CI removes only that unsupported include and checks the expected header path.
 
-The workflow uses the stock `sweet_user_defconfig` plus `ci/sweet-ksu.config`; the original Xiaomi defconfig is not edited.
+The original Xiaomi defconfig remains unchanged. CI merges `ci/sweet-ksu.config` into `sweet_user_defconfig`.
 
-## KPM setting
+## Feature choices
 
-KPM is deliberately **disabled** in the first compatibility build. SukiSU Nova's documentation says kernels below 4.19 need a `set_memory.h` backport for KPM. This 4.14.180 baseline does not add that backport. Enabling KPM without it would make the first test less reliable.
+- `CONFIG_KSU=y` and `CONFIG_KSU_FEATURE_ADBROOT=y`.
+- SUSFS is explicitly disabled because this branch does not apply the separate SUSFS kernel patches or headers.
+- KPM is explicitly disabled. No 4.14 `set_memory` backport is included.
+- Debug mode is disabled.
+- The existing stock kallsyms settings are retained and asserted in CI.
 
-## Build and artifact
+## Build artifact and validation
 
-The CI uses the Ubuntu AArch64 GCC cross-compiler and verifies `-fstack-protector-strong` before compiling. This preserves the stock `CONFIG_CC_STACKPROTECTOR_STRONG=y` setting instead of disabling stack protection to bypass a compiler check.
+GitHub Actions uses the AArch64 GCC cross-toolchain, verifies strong stack-protector support, installs UAPI headers for SukiSU preinit, and builds `Image.gz-dtb` plus DTBs.
 
-
-Open **Actions → Build SukiSU Nova (sweet 4.14.180)** and run the workflow, or push changes to this branch.
-
-The artifact contains the built `Image.gz-dtb`, the resolved kernel config, and build metadata/logs. It is **not a flashable boot.img**; no ramdisk is repacked and no device is modified by CI. Treat the image as an untested build until it has been independently reviewed and validated on the matching device.
+A successful CI build produces a kernel image artifact; it does **not** produce a flashable `boot.img`, and it does not modify a device. Compilation success alone does not prove runtime compatibility. Treat the image as untested until it is independently reviewed and validated against the exact device and firmware.

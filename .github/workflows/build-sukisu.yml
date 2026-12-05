@@ -1,4 +1,4 @@
-name: Build SukiSU Nova (sweet 4.14.180)
+name: Build SukiSU builtin (sweet 4.14.180)
 
 on:
   push:
@@ -15,19 +15,20 @@ concurrency:
 
 jobs:
   build:
-    name: Build stock sweet 4.14.180 with SukiSU Nova
+    name: Build Xiaomi sweet 4.14.180 with SukiSU builtin
     runs-on: ubuntu-22.04
     timeout-minutes: 360
 
     steps:
-      - name: Checkout kernel source
+      - name: Checkout Xiaomi kernel source
         uses: actions/checkout@v4
         with:
           ref: sweet-4.14.180-sukisu
           fetch-depth: 1
 
-      - name: Install build dependencies and toolchains
+      - name: Install build dependencies and AArch64 GCC
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y \
             bc bison build-essential ccache cpio device-tree-compiler \
@@ -37,83 +38,162 @@ jobs:
             binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
           aarch64-linux-gnu-gcc --version
           aarch64-linux-gnu-gcc -Werror -fstack-protector-strong -x c -c /dev/null -o /tmp/ssp-probe.o
-          echo "AArch64 GCC stack-protector-strong probe passed."
 
-      - name: Verify Xiaomi stock kernel baseline
+      - name: Verify Xiaomi stock 4.14.180 baseline
         run: |
           set -euo pipefail
           grep -Eq '^VERSION[[:space:]]*=[[:space:]]*4$' Makefile
           grep -Eq '^PATCHLEVEL[[:space:]]*=[[:space:]]*14$' Makefile
           grep -Eq '^SUBLEVEL[[:space:]]*=[[:space:]]*180$' Makefile
           test -f arch/arm64/configs/sweet_user_defconfig
-          echo "Linux kernel baseline: 4.14.180"
+          test -f include/linux/mm.h
+          test -f arch/arm64/include/asm/pgtable.h
+          test ! -f include/linux/static_call.h
           git rev-parse HEAD | tee kernel-source-commit.txt
+          echo "Verified Xiaomi Linux 4.14.180 source."
 
-      - name: Fetch pinned SukiSU Nova source
+      - name: Fetch pinned SukiSU builtin source
         run: |
           set -euo pipefail
           git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git "$GITHUB_WORKSPACE/SukiSU-Nova"
-          git -C "$GITHUB_WORKSPACE/SukiSU-Nova" checkout --detach v3.0.0
-          test "$(git -C "$GITHUB_WORKSPACE/SukiSU-Nova" rev-parse HEAD)" = "c60f21b9e00e35e898f8d21e0612465b76b9beec"
+          git -C "$GITHUB_WORKSPACE/SukiSU-Nova" checkout --detach 4bec532dd447e2852aa8932afa768255350c103a
+          test "$(git -C "$GITHUB_WORKSPACE/SukiSU-Nova" rev-parse HEAD)" = "4bec532dd447e2852aa8932afa768255350c103a"
           mkdir -p drivers/kernelsu
           cp -a "$GITHUB_WORKSPACE/SukiSU-Nova/kernel/." drivers/kernelsu/
-          # The v3.0.0 kernel sources include headers from the repository-level
-          # uapi/ directory (not kernel/uapi/). Keep the expected relative path.
-          mkdir -p drivers/kernelsu/uapi
-          cp -a "$GITHUB_WORKSPACE/SukiSU-Nova/uapi/." drivers/kernelsu/uapi/
-          # Linux 4.14 ARM64 syscall table entries use pt_regs-based handlers.
-          # v3.0.0 declares syscall_fn_t only for x86_64 and RISC-V.
-          python3 - <<'PY'
-          from pathlib import Path
-
-          syscall_header = Path("drivers/kernelsu/hook/syscall_hook.h")
-          text = syscall_header.read_text()
-          arm64_branch = "#elif defined(__aarch64__)\ntypedef long (*syscall_fn_t)(const struct pt_regs *);\n"
-          if "defined(__aarch64__)" not in text:
-              anchor = "#elif defined(__riscv)\n"
-              if anchor not in text:
-                  raise SystemExit("Could not locate SukiSU syscall_fn_t architecture block")
-              text = text.replace(anchor, arm64_branch + anchor, 1)
-              syscall_header.write_text(text)
-          if "defined(__aarch64__)" not in syscall_header.read_text():
-              raise SystemExit("ARM64 syscall_fn_t compatibility patch failed")
-
-          init_c = Path("drivers/kernelsu/core/init.c")
-          text = init_c.read_text()
-          compat = "\n#ifndef MODULE_IMPORT_NS\n#define MODULE_IMPORT_NS(ns)\n#endif\n"
-          if "#ifndef MODULE_IMPORT_NS" not in text:
-              anchor = "#include <linux/module.h>\n"
-              if anchor not in text:
-                  raise SystemExit("Could not locate linux/module.h include in SukiSU init.c")
-              text = text.replace(anchor, anchor + compat, 1)
-              init_c.write_text(text)
-          if "#ifndef MODULE_IMPORT_NS" not in init_c.read_text():
-              raise SystemExit("MODULE_IMPORT_NS compatibility patch failed")
-          PY
           ln -s "$GITHUB_WORKSPACE/SukiSU-Nova/.git" drivers/kernelsu/.git
           test -f drivers/kernelsu/Kconfig
-          test -f drivers/kernelsu/Kbuild
-          test -f drivers/kernelsu/uapi/app_profile.h
-          grep -Fq 'typedef long (*syscall_fn_t)(const struct pt_regs *);' drivers/kernelsu/hook/syscall_hook.h
-          grep -Fq '#define MODULE_IMPORT_NS(ns)' drivers/kernelsu/core/init.c
-          echo "SukiSU Nova v3.0.0 sources and Linux 4.14 compatibility checks passed."
+          test -f drivers/kernelsu/Makefile
+          test -f drivers/kernelsu/ksu_main.c
+          test -f drivers/kernelsu/include/uapi/app_profile.h
+          test -f drivers/kernelsu/kernel_includes.h
 
-      - name: Wire SukiSU into kernel Kconfig and Makefile
+          # Linux 4.14 does not provide this header. The builtin source-hook
+          # path does not use static-call APIs, so remove only the unused include.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("drivers/kernelsu/kernel_includes.h")
+          text = p.read_text()
+          line = "#include <linux/static_call.h>\n"
+          if text.count(line) != 1:
+              raise SystemExit("Expected one unsupported static_call include")
+          p.write_text(text.replace(line, "", 1))
+          if "#include <linux/static_call.h>" in p.read_text():
+              raise SystemExit("Unsupported static_call include remains")
+          PY
+          echo "SukiSU builtin source pinned and staged."
+
+      - name: Apply and validate Linux 4.14 source hooks
         run: |
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
 
+          def replace_once(path, old, new, label):
+              p = Path(path)
+              text = p.read_text()
+              count = text.count(old)
+              if count != 1:
+                  raise SystemExit(f"{label}: expected exactly one anchor in {path}, found {count}")
+              p.write_text(text.replace(old, new, 1))
+
+          exec_extern = """#ifdef CONFIG_KSU
+          extern bool ksu_execveat_hook __read_mostly;
+          extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,
+                                         void *argv, void *envp, int *flags);
+          extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
+                                                  void *argv, void *envp, int *flags);
+          #endif
+
+          """
+          replace_once("fs/exec.c", "static int do_execveat_common(",
+                       exec_extern + "static int do_execveat_common(", "exec declarations")
+          exec_anchor = "\tif (IS_ERR(filename))\n\t\treturn PTR_ERR(filename);\n"
+          exec_hook = """\tif (IS_ERR(filename))
+                  return PTR_ERR(filename);
+
+          #ifdef CONFIG_KSU
+                  if (unlikely(ksu_execveat_hook))
+                          ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
+                  else
+                          ksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);
+          #endif
+          """
+          replace_once("fs/exec.c", exec_anchor, exec_hook, "exec call site")
+
+          open_extern = """#ifdef CONFIG_KSU
+          extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user,
+                                          int *mode, int *__unused_flags);
+          #endif
+
+          """
+          open_func = "SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)"
+          replace_once("fs/open.c", open_func, open_extern + open_func, "faccessat declarations")
+          open_anchor = "\tunsigned int lookup_flags = LOOKUP_FOLLOW;\n"
+          open_hook = open_anchor + """
+          #ifdef CONFIG_KSU
+                  ksu_handle_faccessat(&dfd, &filename, &mode, NULL);
+          #endif
+          """
+          replace_once("fs/open.c", open_anchor, open_hook, "faccessat call site")
+
+          stat_extern = """#ifdef CONFIG_KSU
+          extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);
+          #endif
+
+          """
+          stat_func = "int vfs_statx(int dfd, const char __user *filename, int flags,"
+          replace_once("fs/stat.c", stat_func, stat_extern + stat_func, "stat declarations")
+          stat_anchor = "\tunsigned int lookup_flags = LOOKUP_FOLLOW | LOOKUP_AUTOMOUNT;\n"
+          stat_hook = stat_anchor + """
+          #ifdef CONFIG_KSU
+                  ksu_handle_stat(&dfd, &filename, &flags);
+          #endif
+          """
+          replace_once("fs/stat.c", stat_anchor, stat_hook, "stat call site")
+
+          read_extern = """#ifdef CONFIG_KSU
+          extern bool ksu_vfs_read_hook __read_mostly;
+          extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr,
+                                         size_t *count_ptr, loff_t **pos);
+          #endif
+
+          """
+          read_func = "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)"
+          replace_once("fs/read_write.c", read_func, read_extern + read_func, "vfs_read declarations")
+          read_anchor = read_func + "\n{\n\tssize_t ret;\n"
+          read_hook = read_anchor + """
+          #ifdef CONFIG_KSU
+                  if (unlikely(ksu_vfs_read_hook))
+                          ksu_handle_vfs_read(&file, &buf, &count, &pos);
+          #endif
+          """
+          replace_once("fs/read_write.c", read_anchor, read_hook, "vfs_read call site")
+
+          checks = {
+              "exec": ("fs/exec.c", "ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);"),
+              "faccessat": ("fs/open.c", "ksu_handle_faccessat(&dfd, &filename, &mode, NULL);"),
+              "stat": ("fs/stat.c", "ksu_handle_stat(&dfd, &filename, &flags);"),
+              "vfs_read": ("fs/read_write.c", "ksu_handle_vfs_read(&file, &buf, &count, &pos);"),
+          }
+          for label, (path, marker) in checks.items():
+              if marker not in Path(path).read_text():
+                  raise SystemExit(f"Missing staged {label} hook")
+          print("All four Linux 4.14 source hooks applied and verified.")
+          PY
+
+      - name: Wire SukiSU Kconfig and Makefile
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
           kconfig = Path("drivers/Kconfig")
           text = kconfig.read_text()
           entry = 'source "drivers/kernelsu/Kconfig"'
           if entry not in text:
-              pos = text.rfind("\nendmenu")
-              if pos < 0:
-                  raise SystemExit("Could not find final endmenu in drivers/Kconfig")
-              text = text[:pos] + "\n\n" + entry + text[pos:]
+              if text.count("\nendmenu") != 1:
+                  raise SystemExit("Expected one endmenu in drivers/Kconfig")
+              text = text.replace("\nendmenu", "\n\n" + entry + "\nendmenu", 1)
               kconfig.write_text(text)
-
           makefile = Path("drivers/Makefile")
           text = makefile.read_text()
           entry = "obj-$(CONFIG_KSU) += kernelsu/"
@@ -123,7 +203,7 @@ jobs:
           grep -Fq 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig
           grep -Fq 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile
 
-      - name: Configure SukiSU for the stock sweet defconfig
+      - name: Configure SukiSU for the Xiaomi stock defconfig
         run: |
           set -euo pipefail
           export ARCH=arm64
@@ -133,17 +213,19 @@ jobs:
           make O=out sweet_user_defconfig
           scripts/kconfig/merge_config.sh -m -O out out/.config ci/sweet-ksu.config
           make O=out olddefconfig
-          grep -qx 'CONFIG_KPROBES=y' out/.config
           grep -qx 'CONFIG_KSU=y' out/.config
+          grep -qx 'CONFIG_KSU_FEATURE_ADBROOT=y' out/.config
           grep -qx 'CONFIG_KALLSYMS=y' out/.config
           grep -qx 'CONFIG_KALLSYMS_ALL=y' out/.config
-          grep -qx 'CONFIG_EXT4_FS=y' out/.config
-          grep -qx 'CONFIG_OVERLAY_FS=y' out/.config
-          if grep -qx 'CONFIG_KPM=y' out/.config; then
-            echo "KPM must remain disabled for the initial 4.14.180 compatibility build."
+          if grep -qx 'CONFIG_KSU_SUSFS=y' out/.config; then
+            echo "SUSFS must remain disabled because its kernel patches are not integrated."
             exit 1
           fi
-          grep -E '^(CONFIG_KPROBES|CONFIG_KRETPROBES|CONFIG_KSU|CONFIG_KSU_MANUAL_SU|CONFIG_KALLSYMS|CONFIG_KALLSYMS_ALL|CONFIG_KPM|CONFIG_EXT4_FS|CONFIG_OVERLAY_FS)=' out/.config || true
+          if grep -qx 'CONFIG_KPM=y' out/.config; then
+            echo "KPM must remain disabled for this initial 4.14 integration."
+            exit 1
+          fi
+          grep -E '^(CONFIG_KPROBES|CONFIG_KRETPROBES|CONFIG_KSU|CONFIG_KSU_FEATURE_ADBROOT|CONFIG_KALLSYMS|CONFIG_KALLSYMS_ALL)=' out/.config || true
 
       - name: Install kernel UAPI headers for SukiSU preinit
         run: |
@@ -155,20 +237,14 @@ jobs:
           make O=out headers_install INSTALL_HDR_PATH="$PWD/out/usr"
           test -f out/usr/include/linux/unistd.h
 
-      - name: Build Image.gz-dtb and device tree blobs
+      - name: Build Image.gz-dtb and DTBs
         run: |
           set -euo pipefail
-          MAKE_ARGS=(
-            O=out
-            ARCH=arm64
-            CC=aarch64-linux-gnu-gcc
-            CROSS_COMPILE=aarch64-linux-gnu-
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
-          )
+          MAKE_ARGS=(O=out ARCH=arm64 CC=aarch64-linux-gnu-gcc CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-)
           aarch64-linux-gnu-gcc -Werror -fstack-protector-strong -x c -c /dev/null -o /tmp/ssp-probe.o
-          make -j"$(nproc)" "${MAKE_ARGS[@]}" Image.gz-dtb dtbs 2>&1 | tee build.log
+          make -j"$(nproc)" "\${MAKE_ARGS[@]}" Image.gz-dtb dtbs 2>&1 | tee build.log
           test -s out/arch/arm64/boot/Image.gz-dtb
-          test -s out/.config
+          test -s out/arch/arm64/boot/Image.gz
           gzip -t out/arch/arm64/boot/Image.gz
 
       - name: Record build provenance
@@ -177,8 +253,8 @@ jobs:
           {
             echo "Kernel: Xiaomi sweet-r-oss / Linux 4.14.180"
             echo "Kernel source commit: $(cat kernel-source-commit.txt 2>/dev/null || echo unavailable)"
-            echo "SukiSU Nova tag: v3.0.0"
-            echo "SukiSU Nova commit: $(git -C "$GITHUB_WORKSPACE/SukiSU-Nova" rev-parse HEAD 2>/dev/null || echo unavailable)"
+            echo "SukiSU source ref: builtin"
+            echo "SukiSU source commit: 4bec532dd447e2852aa8932afa768255350c103a"
             echo "Build branch: $GITHUB_REF_NAME"
             echo "GitHub Actions run: $GITHUB_RUN_ID"
           } | tee build-metadata.txt
