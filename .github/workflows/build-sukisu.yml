@@ -57,10 +57,15 @@ jobs:
           test "$(git -C "$GITHUB_WORKSPACE/SukiSU-Nova" rev-parse HEAD)" = "c60f21b9e00e35e898f8d21e0612465b76b9beec"
           mkdir -p drivers/kernelsu
           cp -a "$GITHUB_WORKSPACE/SukiSU-Nova/kernel/." drivers/kernelsu/
+          # The v3.0.0 kernel sources include headers from the repository-level
+          # uapi/ directory (not kernel/uapi/). Keep the expected relative path.
+          mkdir -p drivers/kernelsu/uapi
+          cp -a "$GITHUB_WORKSPACE/SukiSU-Nova/uapi/." drivers/kernelsu/uapi/
           ln -s "$GITHUB_WORKSPACE/SukiSU-Nova/.git" drivers/kernelsu/.git
           test -f drivers/kernelsu/Kconfig
           test -f drivers/kernelsu/Kbuild
-          echo "SukiSU Nova v3.0.0 pinned source verified."
+          test -f drivers/kernelsu/uapi/app_profile.h
+          echo "SukiSU Nova v3.0.0 kernel and UAPI sources verified."
 
       - name: Wire SukiSU into kernel Kconfig and Makefile
         run: |
